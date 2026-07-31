@@ -1,0 +1,24 @@
+Site Reliability Engineer II
+Cloud infrastructure team | Gurugram
+
+What you will own
+- Keep a multi-region Kubernetes platform available and affordable
+- Define and defend SLOs with real error budgets
+- Automate away toil; if you do it twice, script it
+- Carry the pager for services you help design
+- Lead blameless incident reviews
+
+Required
+- Minimum 5 years in SRE, DevOps or infrastructure engineering
+- Production Kubernetes operations, not just kubectl familiarity
+- Terraform
+- AWS
+- Strong scripting in Python or Bash
+- Prometheus and Grafana
+- Bachelor's degree in Computer Science or Engineering, or equivalent experience
+
+Desirable
+- Service mesh experience, Istio preferred
+- Go
+- Chaos engineering practice
+- CKA or CKAD certification

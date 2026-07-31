@@ -11,7 +11,6 @@ import time
 from typing import Any
 
 from groq import APIConnectionError, APIStatusError, Groq, RateLimitError
-from pydantic import ValidationError
 from tenacity import (
     retry,
     retry_if_exception_type,
@@ -20,7 +19,8 @@ from tenacity import (
 )
 
 from recruiter.config import Settings, get_settings
-from recruiter.domain.errors import LLMError, ValidationRetryExhausted
+from recruiter.domain.errors import LLMError
+from recruiter.adapters.llm.structured import complete_with_repair
 from recruiter.ports.llm import LLMProvider, LLMUsage, ModelT
 from recruiter.adapters.llm.rate_limit import TokenBucket
 
@@ -61,66 +61,25 @@ class GroqProvider(LLMProvider):
         response_model: type[ModelT],
     ) -> tuple[ModelT, LLMUsage]:
         started = time.monotonic()
-        messages: list[dict[str, str]] = [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_prompt},
-        ]
-
-        usage = LLMUsage(provider=self.name, model=self._settings.llm_model)
-        last_raw: str | None = None
-
-        # Repair loop: on a schema violation, hand the validation error back to
-        # the model and let it correct itself. One extra cheap call recovers
-        # most structured-output failures; the alternative is losing the whole
-        # resume over a missing bracket.
-        for attempt in range(1, self._settings.llm_max_retries + 1):
-            usage.attempts = attempt
-            raw, call_usage = self._call(messages)
-            last_raw = raw
-            usage.prompt_tokens += call_usage[0]
-            usage.completion_tokens += call_usage[1]
-
-            try:
-                parsed = response_model.model_validate_json(raw)
-            except ValidationError as exc:
-                logger.warning(
-                    "llm.schema_violation attempt=%s model=%s errors=%s",
-                    attempt,
-                    response_model.__name__,
-                    exc.error_count(),
-                )
-                if attempt == self._settings.llm_max_retries:
-                    break
-                messages.extend(
-                    [
-                        {"role": "assistant", "content": raw},
-                        {
-                            "role": "user",
-                            "content": (
-                                "That JSON failed validation with these errors:\n"
-                                f"{exc.errors(include_url=False)}\n\n"
-                                "Return corrected JSON only. No prose, no schema."
-                            ),
-                        },
-                    ]
-                )
-                continue
-
-            usage.latency_ms = (time.monotonic() - started) * 1000
-            logger.info(
-                "llm.ok model=%s tokens_in=%s tokens_out=%s attempts=%s latency_ms=%.0f",
-                usage.model,
-                usage.prompt_tokens,
-                usage.completion_tokens,
-                usage.attempts,
-                usage.latency_ms,
+        # Groq rejects response_format=json_object unless the word "json"
+        # appears somewhere in the messages, with a non-retryable 400. Every
+        # current prompt satisfies this, but a future prompt edit that drops the
+        # word would fail at runtime with a message that points at the API
+        # rather than at the prompt. Fail here instead, naming the real cause.
+        if "json" not in f"{system_prompt}{user_prompt}".lower():
+            raise LLMError(
+                "Groq's JSON mode requires the word 'json' in the prompt; "
+                f"neither prompt for {response_model.__name__} contains it."
             )
-            return parsed, usage
 
-        raise ValidationRetryExhausted(
-            f"{response_model.__name__} never validated after "
-            f"{self._settings.llm_max_retries} attempts.",
-            last_raw_response=last_raw,
+        return complete_with_repair(
+            call=self._call,
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            response_model=response_model,
+            provider_name=self.name,
+            model_name=self._settings.llm_model,
+            max_attempts=self._settings.llm_max_retries,
         )
 
     # -- internals ---------------------------------------------------------

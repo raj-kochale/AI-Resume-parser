@@ -1,0 +1,23 @@
+QA Automation Engineer
+Remote (India)
+
+We need someone who genuinely enjoys breaking software before customers do.
+
+The work
+- Write and maintain automated end-to-end tests using Selenium and Playwright
+- Build API test suites in Python
+- Triage flaky tests and keep the suite trustworthy
+- Work with developers to improve testability of new features
+- Report defects with clear, minimal reproduction steps
+
+What we need from you
+- Hands-on Python scripting
+- Selenium or Playwright
+- Understanding of REST APIs and HTTP
+- Comfort reading application logs
+- A degree in Computer Science, Information Technology, or related field
+
+Preferred
+- CI/CD pipelines, ideally GitHub Actions
+- Performance testing with JMeter or k6
+- ISTQB certification

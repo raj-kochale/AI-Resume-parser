@@ -1,0 +1,25 @@
+Research Scientist - Machine Learning
+AI Research Lab | Hyderabad
+
+We are looking for a Research Scientist to work on foundation model efficiency:
+quantisation, distillation and inference optimisation for large language models.
+
+Responsibilities
+- Design and run experiments on model compression techniques
+- Publish at top-tier venues (NeurIPS, ICML, ICLR)
+- Collaborate with engineering to move research into production inference
+- Mentor PhD interns
+- Review internal research proposals
+
+Minimum qualifications
+- PhD in Computer Science, Machine Learning, Statistics or a related field
+- 3+ years of research experience beyond the doctorate
+- Deep expertise in PyTorch
+- Strong grounding in transformer architectures
+- A track record of peer-reviewed publications
+
+Preferred qualifications
+- Experience with CUDA and GPU kernel optimisation
+- Familiarity with JAX
+- Contributions to open-source ML libraries
+- Experience with distributed training at scale

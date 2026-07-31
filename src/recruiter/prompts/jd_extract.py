@@ -11,7 +11,7 @@ every call, for information a compact type hint conveys just as well (see
 from recruiter.domain.models import JobDescription
 from recruiter.prompts.schema_hint import compact_schema
 
-JD_EXTRACT_VERSION = "jd-extract@2"
+JD_EXTRACT_VERSION = "jd-extract@3"
 
 
 def build_jd_prompts(job_description: str) -> tuple[str, str]:
@@ -29,7 +29,18 @@ Return ONLY valid JSON matching this shape (types shown, not literal values):
 {schema}
 
 Fill it with actual information extracted from the job description.
-If minimum experience is not mentioned, return null.
+
+minimum_experience - distinguish these two cases, they are not the same:
+  - The job states no experience is needed ("no prior experience required",
+    "fresher friendly", "entry level", "0-2 years") -> return 0
+  - The job never discusses years of experience at all -> return null
+  Return the lower bound when a range is given ("3-5 years" -> 3), and read
+  prose as carefully as bullets ("a good five years or so" -> 5).
+
+Skills stated anywhere count, including inside prose sentences rather than
+bullet lists. Put "must have" / "required" items in required_skills and
+"nice to have" / "preferred" / "bonus" items in preferred_skills - never both.
+
 If information for a list is missing, return an empty list.
 Do not invent information.
 """

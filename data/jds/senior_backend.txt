@@ -1,0 +1,27 @@
+Senior Backend Engineer
+Stripe-like Payments Platform | Bengaluru (Hybrid)
+
+About the role
+We are hiring a Senior Backend Engineer to own the ledger services that move
+several billion rupees a month. You will design APIs consumed by thousands of
+merchants and be accountable for their correctness and uptime.
+
+What you'll do
+- Design, build and operate Go and Python services handling high transaction volume
+- Model financial data in PostgreSQL with a strong bias toward correctness
+- Lead design reviews and mentor engineers earlier in their careers
+- Own on-call for your services and drive incident post-mortems
+- Reduce p99 latency across the payments critical path
+
+Requirements
+- At least 7 years of professional backend engineering experience
+- Deep expertise in Go or Python
+- Strong PostgreSQL skills including query optimisation and transaction isolation
+- Production experience with distributed systems and message queues (Kafka)
+- Bachelor's degree in Computer Science or equivalent practical experience
+
+Nice to have
+- Experience in fintech, payments or ledger systems
+- Kubernetes and Terraform
+- gRPC
+- Experience with event sourcing

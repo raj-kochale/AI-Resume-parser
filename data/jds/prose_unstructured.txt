@@ -1,0 +1,24 @@
+Come build data infrastructure with us
+
+We're a Series B logistics company and our data platform is creaking under the
+weight of its own success. We're looking for a Data Engineer to fix that.
+
+You'd be joining a team of four. The person we're looking for has spent a good
+five years or so building pipelines in anger - not just orchestrating someone
+else's DAGs but actually thinking about schema design, backfills, and what
+happens at 3am when a upstream source changes its format without telling you.
+Most of our stack is Python and we lean heavily on Apache Spark for the batch
+layer, with Airflow doing orchestration. Everything lands in Snowflake. You'll
+spend a meaningful chunk of your time writing SQL, and it should be good SQL.
+
+Day to day you'd be designing and maintaining ETL pipelines, working with
+analysts to model data they can actually use, monitoring pipeline health, and
+gradually migrating our older batch jobs toward something closer to streaming.
+
+We'd expect a bachelor's in computer science, engineering, or something similarly
+quantitative, though we care much more about what you've built than where you
+studied.
+
+It would be a real plus if you've worked with dbt before, or Kafka, or if you
+have opinions about data contracts. Some of our team has AWS certifications and
+that's useful but definitely not required.

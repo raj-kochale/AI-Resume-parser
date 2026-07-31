@@ -1,0 +1,24 @@
+Junior Frontend Developer (Fresher friendly)
+EdTech startup, Pune | Full-time, on-site
+
+We're looking for someone at the very start of their career who is excited about
+building interfaces students actually enjoy using. No prior full-time experience
+is required - strong projects or internships count.
+
+Responsibilities
+- Build responsive user interfaces in React
+- Translate Figma designs into working components
+- Write unit tests for the components you ship
+- Participate in daily standups and code reviews
+
+Must have
+- Solid JavaScript fundamentals
+- Familiarity with React and HTML/CSS
+- Git
+- Pursuing or completed a Bachelor's degree in any engineering discipline
+
+Bonus points
+- TypeScript
+- Tailwind CSS
+- An open-source contribution or a deployed side project
+- Basic understanding of accessibility (WCAG)

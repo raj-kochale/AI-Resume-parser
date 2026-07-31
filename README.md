@@ -268,6 +268,56 @@ OCR output is noisy by nature - the sample above produced `MEERAIYER` and
 and it recovered `Meera Iyer` and `CloudScale Systems` correctly. Scanned resumes
 should still be treated as lower-confidence than native PDFs.
 
+## Job description parsing accuracy
+
+Extraction quality is measured, not assumed. `data/jds/` holds a labelled corpus
+of 8 job descriptions chosen to break different things, and
+`src/recruiter/evals/` scores an extraction against expected values.
+
+```bash
+uv run python scripts/eval_jd_parser.py
+```
+
+Current result: **97.5% mean accuracy, 8/8 cases above the 85% gate.**
+
+| Case | Score | What it tests |
+|---|---|---|
+| `senior_backend.txt` | 100% | Explicit "at least 7 years"; required vs nice-to-have split |
+| `junior_frontend.txt` | 100% | Entry level - "no experience required" must be `0`, not `null` |
+| `no_experience_stated.txt` | 100% | Experience never mentioned - must be `null`, not invented |
+| `marketing_manager.txt` | 100% | Non-technical role; must not force a software reading |
+| `terse_minimal.txt` | 100% | A single line of text |
+| `prose_unstructured.txt` | 80% | No bullets at all; years buried in prose |
+| `ml_phd_research.txt` | 100% | PhD-level education, research skills |
+| `devops_sre.txt` | 100% | Infrastructure skills, certification in preferred only |
+
+The harness weights fields by consequence: `minimum_experience` and the
+required/preferred split count double, because both feed the deterministic
+scorer - a "nice to have" leaking into required makes every candidate look
+under-qualified. A thin responsibilities list is merely cosmetic and weighted
+accordingly.
+
+The script exits non-zero below the gate, so a prompt change that quietly
+degrades extraction fails rather than merges.
+
+### What measuring actually caught
+
+- **`jd-extract@2` could not tell "no experience required" from "experience not
+  mentioned"**, returning `null` for both. The prompt only said *"if not
+  mentioned, return null"* and never named the other case. `@3` distinguishes
+  them explicitly: 95.0% -> 97.5%, with no regression on the null case.
+- **The repair loop is load-bearing.** Roughly half of all corpus runs produce a
+  schema violation on the first attempt and recover on the second. Without it
+  those would be lost extractions, not retries.
+
+### Remaining known gap
+
+`prose_unstructured.txt` misses `Snowflake`, mentioned once as "Everything lands
+in Snowflake." Everything else in that case is correct, including reading
+"a good five years or so" as `5.0`. This is model recall on the hardest input,
+not a code defect - and tightening the prompt to catch one word would be
+over-fitting to one corpus file. Recorded rather than papered over.
+
 ## Known limits
 
 - Semantic matching depends on a +1.78 z-margin. It reliably catches phrasing

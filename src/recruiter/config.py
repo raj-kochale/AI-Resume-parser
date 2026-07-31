@@ -42,6 +42,10 @@ class Settings(BaseSettings):
     groq_api_key: SecretStr = Field(default=SecretStr(""), alias="GROQ_API_KEY")
     # Only needed when semantic matching is enabled; Groq has no embeddings API.
     google_api_key: SecretStr = Field(default=SecretStr(""), alias="GOOGLE_API_KEY")
+    # Third provider. Exists so a single vendor's quota cannot halt work.
+    openrouter_api_key: SecretStr = Field(
+        default=SecretStr(""), alias="OPENROUTER_API_KEY"
+    )
 
     # --- LLM behaviour -----------------------------------------------------
     # Pinned model id, not a floating alias: a silently-upgraded model changes
@@ -53,6 +57,15 @@ class Settings(BaseSettings):
     # this at the provider default, so the same resume could score differently
     # on a re-run.
     llm_temperature: float = Field(default=0.0, alias="RECRUITER_LLM_TEMPERATURE")
+    # Fallback provider, used when Groq's quota is exhausted. Pinned for the
+    # same reason as the Groq model id.
+    gemini_llm_model: str = Field(
+        default="gemini-2.0-flash", alias="RECRUITER_GEMINI_MODEL"
+    )
+    openrouter_model: str = Field(
+        default="meta-llama/llama-3.3-70b-instruct",
+        alias="RECRUITER_OPENROUTER_MODEL",
+    )
     llm_max_retries: int = Field(default=3, alias="RECRUITER_LLM_MAX_RETRIES")
     llm_timeout_seconds: float = Field(default=60.0, alias="RECRUITER_LLM_TIMEOUT")
     # Cost/latency safety net, not a normal-path lever: observed completions on
@@ -137,6 +150,14 @@ class Settings(BaseSettings):
                 "(Groq has no embeddings API). Either set it in .env or run "
                 "without --semantic."
             )
+        return key
+
+    @property
+    def openrouter_key(self) -> str:
+        """The OpenRouter key, or raise naming what needs it."""
+        key = self.openrouter_api_key.get_secret_value()
+        if not key:
+            raise ConfigError("OPENROUTER_API_KEY is not set.")
         return key
 
     @property
