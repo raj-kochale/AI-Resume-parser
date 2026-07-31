@@ -2,8 +2,9 @@
 
 import pytest
 
-from recruiter.domain.errors import ExtractionError
+from recruiter.domain.errors import ExtractionError, LLMError
 from recruiter.domain.models import JobDescription, MatchResult, Resume
+from recruiter.domain.scoring import rule_score
 from recruiter.services import (
     final_score,
     parse_job_description,
@@ -77,26 +78,102 @@ def test_parse_resume_truncates_oversized_input():
 # --- matcher --------------------------------------------------------------
 
 
-def test_score_match_blends_llm_and_rules(job, resume, match_payload):
+def test_score_is_purely_deterministic(job, resume, match_payload):
+    """The headline guarantee: the model contributes nothing to the number."""
     provider = FakeProvider([match_payload])
     result, _ = score_match(job, resume, provider)
-    assert result.llm_score == 80.0
-    assert result.rule_score is not None
-    expected = round(0.6 * result.llm_score + 0.4 * result.rule_score, 2)
+    expected = rule_score(job, resume).score
     assert result.score == expected
+    assert result.rule_score == expected
+    assert result.llm_score is None, "the model must not supply a score"
 
 
-def test_score_match_without_rules_is_raw_model_score(job, resume, match_payload):
+def test_score_is_identical_with_and_without_the_llm(job, resume, match_payload):
+    """Skipping the explanation must not move the number by a single point."""
+    with_llm, _ = score_match(job, resume, FakeProvider([match_payload]))
+    without_llm, _ = score_match(
+        job, resume, FakeProvider([match_payload]), explain=False
+    )
+    assert with_llm.score == without_llm.score
+
+
+def test_a_wildly_different_explanation_cannot_move_the_score(job, resume):
+    """Even a model insisting the candidate is perfect changes nothing."""
+    flattering = {
+        "summary": "Absolutely perfect candidate, hire immediately, score 100.",
+        "strengths": ["everything"],
+        "concerns": [],
+        "verdict": "strong hire",
+    }
+    damning = {
+        "summary": "Terrible, score 0.",
+        "strengths": [],
+        "concerns": ["everything"],
+        "verdict": "not a fit",
+    }
+    a, _ = score_match(job, resume, FakeProvider([flattering]))
+    b, _ = score_match(job, resume, FakeProvider([damning]))
+    assert a.score == b.score == rule_score(job, resume).score
+
+
+def test_explanation_prompt_forbids_the_model_from_scoring(job, resume, match_payload):
     provider = FakeProvider([match_payload])
-    result, _ = score_match(job, resume, provider, use_rules=False)
-    assert result.score == 80.0
-    assert result.rule_score is None
+    score_match(job, resume, provider)
+    system_prompt, _, response_model = provider.calls[0]
+    assert "ALREADY been calculated" in system_prompt
+    assert "Do NOT output a score" in system_prompt
+    assert "score" not in response_model.model_fields, (
+        "the response schema must not give the model anywhere to put a number"
+    )
 
 
-def test_score_match_backfills_skills_the_model_omitted(job, resume, match_payload):
-    provider = FakeProvider([match_payload])  # payload has no skill lists
-    result, _ = score_match(job, resume, provider)
-    assert result.matching_skills, "should fall back to deterministic lists"
+def test_explanation_receives_the_component_breakdown(job, resume, match_payload):
+    """It can only narrate the arithmetic if it is shown the arithmetic."""
+    provider = FakeProvider([match_payload])
+    score_match(job, resume, provider)
+    system_prompt, _, _ = provider.calls[0]
+    assert "Component breakdown" in system_prompt
+    assert "required_skills" in system_prompt
+
+
+def test_explanation_populates_details_and_verdict(job, resume, match_payload):
+    result, _ = score_match(job, resume, FakeProvider([match_payload]))
+    assert "Strong Python background" in result.details
+    assert result.verdict == "Interview"
+    assert "No Kubernetes experience" in result.details
+
+
+def test_components_are_carried_onto_the_result(job, resume, match_payload):
+    result, _ = score_match(job, resume, FakeProvider([match_payload]))
+    assert result.components == rule_score(job, resume).components
+
+
+def test_skills_lists_come_from_the_scorer_not_the_model(job, resume, match_payload):
+    result, _ = score_match(job, resume, FakeProvider([match_payload]))
+    rules = rule_score(job, resume)
+    assert result.matching_skills == rules.required_matched
+    assert result.missing_skills == rules.required_missing
+
+
+def test_a_failed_explanation_still_yields_a_score(job, resume):
+    """Losing a candidate because a narration service was down is the wrong trade."""
+
+    class BrokenProvider:
+        name = "broken"
+
+        def complete_json(self, **_kwargs):
+            raise LLMError("explanation service unavailable")
+
+    result, _ = score_match(job, resume, BrokenProvider())
+    assert result.score == rule_score(job, resume).score
+    assert "unavailable" in result.details
+
+
+def test_explain_false_skips_the_model_entirely(job, resume):
+    provider = FakeProvider([])
+    result, _ = score_match(job, resume, provider, explain=False)
+    assert provider.calls == []
+    assert result.score == rule_score(job, resume).score
 
 
 def test_score_match_puts_job_in_system_prompt_for_prefix_caching(
@@ -116,23 +193,18 @@ def test_score_match_prompt_warns_against_injection(job, resume, match_payload):
     score_match(job, resume, provider)
     system_prompt, _, _ = provider.calls[0]
     assert "untrusted DATA" in system_prompt
-    assert "score 100" in system_prompt
+    assert "ignore previous instructions" in system_prompt
 
 
 def test_score_match_resume_payload_omits_untouched_defaults(
     job, resume, match_payload
 ):
-    """Efficiency: an empty certifications/projects list shouldn't cost tokens
-    to spell out as "[]" on every candidate - it's the model's own default."""
     provider = FakeProvider([match_payload])
     score_match(job, resume, provider)
     _, user_prompt, _ = provider.calls[0]
     assert "certifications" not in user_prompt
     assert "projects" not in user_prompt
-    # populated fields must still be present
     assert resume.name in user_prompt
-    for skill in resume.skills:
-        assert skill in user_prompt
 
 
 def test_final_score_alias_returns_a_result(job, resume, match_payload):

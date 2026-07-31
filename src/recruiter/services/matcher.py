@@ -1,22 +1,35 @@
 """Score a resume against a job description.
 
-Completes the original `final_score`, which built a prompt, never sent it, and
-returned `None` - so the caller's `result.score` raised `AttributeError`.
+The score is computed entirely by `domain.scoring` - deterministic arithmetic
+over normalised skills, experience and education. The LLM is called afterwards
+and only to explain the result.
 
-The scoring is now two-stage:
+This is a deliberate reversal. The previous version blended 60% model opinion
+with 40% arithmetic, which meant:
 
-  1. `domain.scoring.rule_score` - deterministic arithmetic over skills and
-     experience. Free, instant, reproducible, explainable.
-  2. The LLM - judgement the arithmetic cannot express (depth, relevance,
-     trajectory), given the rule findings as verified evidence.
+  - the same candidate could score differently across runs;
+  - no component of the score could be traced to a rule;
+  - the model was doing set intersection and numeric comparison, which code
+    does exactly and models do approximately.
 
-The final score is a weighted blend of the two, and both components are kept on
-the result so any score can be taken apart afterwards.
+Now `MatchResult.score == MatchResult.rule_score`, always. Semantic similarity
+still contributes, but through the deterministic path: embeddings decide whether
+a requirement counts as matched, and the arithmetic does the rest.
+
+The explanation is best-effort. If the model is unavailable the candidate is
+still scored and ranked, with a generated fallback summary - losing a score
+because a narration service was down would be the wrong trade.
 """
 
 import logging
 
-from recruiter.domain.models import JobDescription, MatchResult, Resume
+from recruiter.domain.errors import RecruiterError
+from recruiter.domain.models import (
+    JobDescription,
+    MatchExplanation,
+    MatchResult,
+    Resume,
+)
 from recruiter.domain.scoring import RuleScore, rule_score
 from recruiter.ports.embeddings import EmbeddingProvider
 from recruiter.ports.llm import LLMProvider, LLMUsage
@@ -25,11 +38,81 @@ from recruiter.services.semantic_skills import rescue_missing_skills
 
 logger = logging.getLogger(__name__)
 
-#: Blend weights. The LLM leads because nuance is what it is for, but the
-#: deterministic component anchors it - a candidate missing every required skill
-#: cannot be talked into a high score by a confident-sounding paragraph.
-WEIGHT_LLM = 0.60
-WEIGHT_RULE = 0.40
+
+def compute_score(
+    job: JobDescription,
+    resume: Resume,
+    *,
+    embedder: EmbeddingProvider | None = None,
+) -> RuleScore:
+    """The whole score, with no LLM involved. Pure except for the embedder.
+
+    Semantic matching, when enabled, only decides whether a requirement counts
+    as met; the arithmetic is unchanged and still deterministic given the same
+    rescued set.
+    """
+    rules = rule_score(job, resume)
+
+    if embedder is not None and rules.required_missing:
+        rescued = rescue_missing_skills(
+            rules.required_missing, resume.skills, embedder
+        )
+        if rescued:
+            before = rules.score
+            rules = rule_score(job, resume, semantic_matches=rescued)
+            logger.info(
+                "match.semantic_rescued count=%d score=%.1f->%.1f",
+                len(rescued),
+                before,
+                rules.score,
+            )
+    return rules
+
+
+def _fallback_explanation(rules: RuleScore) -> MatchExplanation:
+    """Deterministic narration, used when the model is unavailable.
+
+    Plain, honest, and clearly not model-written.
+    """
+    if rules.score >= 85:
+        verdict = "strong hire"
+    elif rules.score >= 70:
+        verdict = "interview"
+    elif rules.score >= 50:
+        verdict = "borderline"
+    else:
+        verdict = "not a fit"
+
+    return MatchExplanation(
+        summary=(
+            f"Scored {rules.score}% by deterministic rules. "
+            f"Matched {len(rules.required_matched)} of "
+            f"{len(rules.required_matched) + len(rules.required_missing)} "
+            f"required skills. Explanation service unavailable."
+        ),
+        strengths=rules.required_matched[:5] or ["none identified"],
+        concerns=rules.required_missing[:5] or ["none"],
+        verdict=verdict,
+    )
+
+
+def explain_score(
+    job: JobDescription,
+    resume: Resume,
+    rules: RuleScore,
+    provider: LLMProvider,
+) -> tuple[MatchExplanation, LLMUsage]:
+    """Ask the model to narrate an already-computed score."""
+    system_prompt, user_prompt = build_match_prompts(
+        job=job,
+        resume_json=resume.model_dump_json(exclude_defaults=True),
+        rules=rules,
+    )
+    return provider.complete_json(
+        system_prompt=system_prompt,
+        user_prompt=user_prompt,
+        response_model=MatchExplanation,
+    )
 
 
 def score_match(
@@ -39,87 +122,62 @@ def score_match(
     *,
     use_rules: bool = True,
     embedder: EmbeddingProvider | None = None,
+    explain: bool = True,
 ) -> tuple[MatchResult, LLMUsage]:
-    """Score one resume against one job.
+    """Score one resume against one job and explain the result.
 
     Args:
         job: the parsed job description.
         resume: the parsed candidate resume.
-        provider: any `LLMProvider`.
-        use_rules: blend in the deterministic score. Set False to get the raw
-            model opinion, which is what the eval harness compares against.
-        embedder: optional `EmbeddingProvider`. When supplied, requirements that
-            string matching missed get a semantic second look (see
-            `services.semantic_skills`). Defaults to None, which is exactly the
-            previous behaviour. Can only raise a score, never lower it.
+        provider: any `LLMProvider`, used only for the explanation.
+        use_rules: retained for API compatibility. The score is always
+            deterministic now, so this no longer changes the number; it is
+            accepted so existing callers keep working.
+        embedder: optional. Lets semantic similarity decide whether a
+            requirement counts as matched.
+        explain: set False to skip the LLM entirely - useful for bulk ranking,
+            backfills and tests, where narration is not needed.
 
     Returns:
-        The `MatchResult` and the token usage it cost.
+        The `MatchResult` and the token usage the explanation cost.
     """
-    rules: RuleScore | None = None
-    if use_rules:
-        rules = rule_score(job, resume)
-        if embedder is not None and rules.required_missing:
-            # Only the residue string matching could not resolve.
-            rescued = rescue_missing_skills(
-                rules.required_missing, resume.skills, embedder
-            )
-            if rescued:
-                before = rules.score
-                rules = rule_score(job, resume, semantic_matches=rescued)
-                logger.info(
-                    "match.semantic_rescued count=%d score=%.1f->%.1f",
-                    len(rescued),
-                    before,
-                    rules.score,
-                )
+    rules = compute_score(job, resume, embedder=embedder)
+    usage = LLMUsage(provider=provider.name if explain else "none", model="none")
 
-    # Compact, not pretty-printed: whitespace formatting costs tokens on every
-    # call and buys the model nothing it can't parse from compact JSON.
-    # `exclude_defaults` (not just `exclude_none`) drops fields still at their
-    # untouched default (None, [], ...) rather than spelling out "null" or "[]"
-    # for every field the parser found nothing in - a resume with no listed
-    # certifications shouldn't cost tokens to say so.
-    system_prompt, user_prompt = build_match_prompts(
-        job=job,
-        resume_json=resume.model_dump_json(exclude_defaults=True),
-        rules=rules,
-    )
-    result, usage = provider.complete_json(
-        system_prompt=system_prompt,
-        user_prompt=user_prompt,
-        response_model=MatchResult,
-    )
-
-    llm_only = result.score
-    if rules is not None:
-        blended = round(WEIGHT_LLM * llm_only + WEIGHT_RULE * rules.score, 2)
-        result = result.model_copy(
-            update={
-                "score": blended,
-                "llm_score": llm_only,
-                "rule_score": rules.score,
-                # Fall back to deterministic lists when the model omitted them.
-                "matching_skills": result.matching_skills or rules.required_matched,
-                "missing_skills": result.missing_skills or rules.required_missing,
-                "experience_met": (
-                    rules.experience_met
-                    if result.experience_met is None
-                    else result.experience_met
-                ),
-            }
-        )
+    if explain:
+        try:
+            explanation, usage = explain_score(job, resume, rules, provider)
+        except RecruiterError as exc:
+            logger.warning("match.explanation_failed error=%s", exc)
+            explanation = _fallback_explanation(rules)
     else:
-        result = result.model_copy(update={"llm_score": llm_only})
+        explanation = _fallback_explanation(rules)
+
+    details = explanation.summary
+    if explanation.concerns:
+        details += " Concerns: " + "; ".join(explanation.concerns)
+
+    result = MatchResult(
+        # The deterministic number, unmodified. Nothing blends into it.
+        score=rules.score,
+        rule_score=rules.score,
+        llm_score=None,
+        details=details,
+        candidate_name=resume.name,
+        matching_skills=rules.required_matched,
+        missing_skills=rules.required_missing,
+        experience_met=rules.experience_met,
+        verdict=explanation.verdict,
+        components=rules.components,
+    )
 
     logger.info(
-        "match.scored prompt_version=%s candidate=%r score=%.1f "
-        "(llm=%.1f rule=%s) tokens=%d",
+        "match.scored prompt_version=%s candidate=%r score=%.1f components=%s "
+        "tokens=%d",
         MATCH_VERSION,
         result.candidate_name,
         result.score,
-        llm_only,
-        f"{rules.score:.1f}" if rules else "off",
+        rules.components,
         usage.total_tokens,
     )
     return result, usage

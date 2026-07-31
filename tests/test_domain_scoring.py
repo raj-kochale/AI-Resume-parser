@@ -8,10 +8,20 @@ import pytest
 
 from recruiter.domain.models import JobDescription, Resume
 from recruiter.domain.scoring import (
+    WEIGHT_EDUCATION,
+    WEIGHT_EXPERIENCE,
+    WEIGHT_PREFERRED,
+    WEIGHT_REQUIRED,
     normalize_skill,
     rule_score,
     skill_overlap,
 )
+
+
+def test_weights_sum_to_one():
+    """A drift here silently rescales every score in the system."""
+    total = WEIGHT_REQUIRED + WEIGHT_PREFERRED + WEIGHT_EXPERIENCE + WEIGHT_EDUCATION
+    assert total == pytest.approx(1.0)
 
 
 @pytest.mark.parametrize(
@@ -76,15 +86,77 @@ def test_rule_score_perfect_match(job):
     strong = Resume(
         skills=["Python", "Data Structures", "AWS", "SQL"],
         total_experience_years=10.0,
+        education=["B.Tech in Computer Science"],
     )
     assert rule_score(job, strong).score == 100.0
 
 
 def test_rule_score_no_match(job):
+    """Education is neutral-when-unknown, so the floor is not zero.
+
+    The `job` fixture requires a degree and this resume states none, which
+    scores 0.5 on that component rather than 0 - an unparseable education
+    section is a gap to flag, not proof of absence.
+    """
     weak = Resume(skills=["Excel"], total_experience_years=0.0)
     result = rule_score(job, weak)
-    assert result.score == 0.0
+    assert result.score == pytest.approx(100 * 0.15 * 0.5)  # education only
     assert len(result.required_missing) == 2
+    assert result.education_met is None
+
+
+def test_rule_score_floor_is_zero_when_education_also_fails():
+    """With every component at zero the score really is zero."""
+    job = JobDescription(
+        role="SDE",
+        required_skills=["Python"],
+        preferred_skills=["AWS"],
+        minimum_experience=5.0,
+        education_requirements=["PhD in Computer Science"],
+        responsibilities=["x"],
+    )
+    weak = Resume(
+        skills=["Excel"], total_experience_years=0.0, education=["High School"]
+    )
+    assert rule_score(job, weak).score == 0.0
+
+
+# --- education component -------------------------------------------------
+
+
+def test_education_counts_toward_the_score(job):
+    """Regression: education_requirements was extracted and never scored."""
+    without = Resume(skills=["Python"], total_experience_years=3.0)
+    with_degree = Resume(
+        skills=["Python"],
+        total_experience_years=3.0,
+        education=["B.Tech in Computer Science"],
+    )
+    assert rule_score(job, with_degree).score > rule_score(job, without).score
+
+
+def test_higher_degree_satisfies_a_lower_requirement(job):
+    """A Master's meets a Bachelor's requirement; string matching says no."""
+    result = rule_score(
+        job,
+        Resume(
+            skills=["Python"],
+            total_experience_years=3.0,
+            education=["M.Tech in Computer Science"],
+        ),
+    )
+    assert result.education_met is True
+
+
+def test_components_are_reported_for_explainability(job, resume):
+    result = rule_score(job, resume)
+    assert set(result.components) == {
+        "required_skills",
+        "preferred_skills",
+        "experience",
+        "education",
+    }
+    assert all(0.0 <= v <= 1.0 for v in result.components.values())
 
 
 def test_vague_job_scores_neutral_not_zero():

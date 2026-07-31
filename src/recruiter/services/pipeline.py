@@ -116,6 +116,7 @@ def screen_resumes(
     use_rules: bool = True,
     embedder: EmbeddingProvider | None = None,
     registry: ReaderRegistry | None = None,
+    explain: bool = True,
 ) -> ScreeningReport:
     """Score every resume against `job`, isolating per-file failures.
 
@@ -143,7 +144,12 @@ def screen_resumes(
 
             stage = "score"
             match, score_usage = score_match(
-                job, resume, provider, use_rules=use_rules, embedder=embedder
+                job,
+                resume,
+                provider,
+                use_rules=use_rules,
+                embedder=embedder,
+                explain=explain,
             )
 
             report.total_tokens += parse_usage.total_tokens + score_usage.total_tokens

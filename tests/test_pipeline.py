@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from recruiter.domain.errors import RecruiterError
-from recruiter.domain.models import MatchResult, Resume
+from recruiter.domain.models import MatchExplanation, MatchResult, Resume
 from recruiter.ports.llm import LLMUsage
 from recruiter.services.pipeline import (
     CandidateResult,
@@ -16,12 +16,18 @@ from recruiter.services.pipeline import (
 
 
 class ScriptedProvider:
-    """Returns a preset match score per resume, in order."""
+    """Parses resumes with scripted skills, then explains (never scores).
+
+    `skill_sets` drives the *deterministic* score: the provider no longer has
+    any say in the number, so varying candidates means varying their skills.
+    """
 
     name = "scripted"
 
-    def __init__(self, scores: list[float], fail_on: int | None = None) -> None:
-        self.scores = list(scores)
+    def __init__(
+        self, skill_sets: list[list[str]], fail_on: int | None = None
+    ) -> None:
+        self.skill_sets = list(skill_sets)
         self.fail_on = fail_on
         self.n = 0
 
@@ -33,13 +39,26 @@ class ScriptedProvider:
             provider=self.name, model="x", prompt_tokens=10, completion_tokens=5
         )
         if response_model is Resume:
-            return Resume(name=f"Cand{self.n}", skills=["Python"]), usage
-        return (
-            MatchResult(
-                score=self.scores.pop(0), details="d", candidate_name=f"Cand{self.n}"
-            ),
-            usage,
-        )
+            skills = self.skill_sets.pop(0) if self.skill_sets else []
+            return (
+                Resume(
+                    name=f"Cand{self.n}",
+                    skills=skills,
+                    total_experience_years=3.0,
+                    education=["B.Tech"],
+                ),
+                usage,
+            )
+        return MatchExplanation(summary="explained", verdict="ok"), usage
+
+
+#: Four candidates of clearly decreasing strength against the `job` fixture.
+DESCENDING = [
+    ["Python", "Data Structures", "AWS", "SQL"],
+    ["Python", "Data Structures"],
+    ["Python"],
+    ["Excel"],
+]
 
 
 def _make_docx(path: Path, text: str) -> Path:
@@ -76,7 +95,7 @@ def test_discover_resumes_missing_folder(tmp_path: Path):
 
 
 def test_screen_resumes_scores_every_file(job, resume_dir: Path):
-    provider = ScriptedProvider([90.0, 40.0, 70.0, 20.0])
+    provider = ScriptedProvider(list(DESCENDING))
     report = screen_resumes(job, discover_resumes(resume_dir), provider)
     assert len(report.results) == 4
     assert not report.failures
@@ -85,7 +104,7 @@ def test_screen_resumes_scores_every_file(job, resume_dir: Path):
 
 def test_one_bad_resume_does_not_abort_the_batch(job, resume_dir: Path):
     """Regression: the original had no try/except; one failure lost everything."""
-    provider = ScriptedProvider([90.0, 70.0, 20.0], fail_on=3)
+    provider = ScriptedProvider(list(DESCENDING), fail_on=3)
     report = screen_resumes(job, discover_resumes(resume_dir), provider)
     assert len(report.results) == 3
     assert len(report.failures) == 1
@@ -93,7 +112,7 @@ def test_one_bad_resume_does_not_abort_the_batch(job, resume_dir: Path):
 
 
 def test_failure_records_the_stage_it_failed_at(job, resume_dir: Path):
-    provider = ScriptedProvider([90.0, 70.0, 20.0], fail_on=3)
+    provider = ScriptedProvider(list(DESCENDING), fail_on=3)
     report = screen_resumes(job, discover_resumes(resume_dir), provider)
     assert report.failures[0].stage == "parse"
     assert "simulated provider failure" in report.failures[0].error
@@ -101,14 +120,14 @@ def test_failure_records_the_stage_it_failed_at(job, resume_dir: Path):
 
 def test_ranking_is_sorted_once_and_descending(job, resume_dir: Path):
     """Regression: the original sorted inside the loop and printed each pass."""
-    provider = ScriptedProvider([90.0, 40.0, 70.0, 20.0])
+    provider = ScriptedProvider(list(DESCENDING))
     report = screen_resumes(job, discover_resumes(resume_dir), provider)
     scores = [c.score for c in report.ranked()]
     assert scores == sorted(scores, reverse=True)
 
 
 def test_top_and_bottom_do_not_overlap_on_a_full_batch(job, resume_dir: Path):
-    provider = ScriptedProvider([90.0, 40.0, 70.0, 20.0])
+    provider = ScriptedProvider(list(DESCENDING))
     report = screen_resumes(job, discover_resumes(resume_dir), provider)
     top_names = {c.filename for c in report.top(2)}
     bottom_names = {c.filename for c in report.bottom(2)}
@@ -116,7 +135,7 @@ def test_top_and_bottom_do_not_overlap_on_a_full_batch(job, resume_dir: Path):
 
 
 def test_bottom_is_worst_first(job, resume_dir: Path):
-    provider = ScriptedProvider([90.0, 40.0, 70.0, 20.0])
+    provider = ScriptedProvider(list(DESCENDING))
     report = screen_resumes(job, discover_resumes(resume_dir), provider)
     bottom = [c.score for c in report.bottom(2)]
     assert bottom == sorted(bottom)

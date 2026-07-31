@@ -47,9 +47,17 @@ def build_parser() -> argparse.ArgumentParser:
         "--bottom", type=int, default=2, help="How many lowest candidates"
     )
     parser.add_argument(
+        "--no-explain",
+        action="store_true",
+        help=(
+            "Skip the LLM explanation. Scores are unaffected - they are always "
+            "deterministic - so this is pure speed for bulk ranking."
+        ),
+    )
+    parser.add_argument(
         "--no-rules",
         action="store_true",
-        help="Disable deterministic blending; use the raw model score only",
+        help=argparse.SUPPRESS,  # deprecated; scoring is always deterministic
     )
     parser.add_argument(
         "--semantic",
@@ -111,12 +119,25 @@ def _build_registry(requested: bool, settings):
     return build_registry(ocr=RapidOcrEngine(scale=settings.ocr_scale))
 
 
+#: Compact labels for the per-component breakdown.
+_COMPONENT_LABELS = {
+    "required_skills": "req",
+    "preferred_skills": "pref",
+    "experience": "exp",
+    "education": "edu",
+}
+
+
 def _print_candidate(rank: int, candidate) -> None:
     match = candidate.match
-    components = ""
-    if match.rule_score is not None and match.llm_score is not None:
-        components = f"   [llm {match.llm_score:.0f} | rules {match.rule_score:.0f}]"
-    print(f"  {rank}. {candidate.name:<28} {match.score:6.2f}%{components}")
+    breakdown = ""
+    if match.components:
+        parts = [
+            f"{_COMPONENT_LABELS.get(name, name)} {ratio:.0%}"
+            for name, ratio in match.components.items()
+        ]
+        breakdown = "   [" + " | ".join(parts) + "]"
+    print(f"  {rank}. {candidate.name:<28} {match.score:6.2f}%{breakdown}")
     if match.verdict:
         print(f"       verdict : {match.verdict}")
     if match.missing_skills:
@@ -166,6 +187,7 @@ def report_to_dict(report: ScreeningReport) -> dict:
                 "score": c.match.score,
                 "llm_score": c.match.llm_score,
                 "rule_score": c.match.rule_score,
+                "components": c.match.components,
                 "experience_met": c.match.experience_met,
                 "matching_skills": c.match.matching_skills,
                 "missing_skills": c.match.missing_skills,
@@ -200,14 +222,21 @@ def main(argv: list[str] | None = None) -> int:
         embedder = _build_embedder(args.semantic, settings)
         registry = _build_registry(args.ocr, settings)
 
+        if args.no_rules:
+            print(
+                "note: --no-rules no longer does anything. Scoring is always "
+                "deterministic; the model only writes the explanation.",
+                file=sys.stderr,
+            )
+
         job, _ = parse_job_description(job_text, provider)
         report = screen_resumes(
             job,
             resume_paths,
             provider,
-            use_rules=not args.no_rules,
             embedder=embedder,
             registry=registry,
+            explain=not args.no_explain,
         )
 
         if args.json:

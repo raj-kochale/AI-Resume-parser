@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from recruiter import cli
-from recruiter.domain.models import MatchResult, Resume
+from recruiter.domain.models import MatchExplanation, Resume
 from recruiter.ports.llm import LLMUsage
 from recruiter.services.pipeline import ScreeningReport
 
@@ -37,13 +37,18 @@ class StubProvider:
                 usage,
             )
         if response_model is Resume:
-            return Resume(name=f"Cand{self.n}", skills=["Python"]), usage
-        return (
-            MatchResult(
-                score=float(50 + self.n), details="d", candidate_name=f"Cand{self.n}"
-            ),
-            usage,
-        )
+            # Decreasing skill coverage -> decreasing deterministic score.
+            skills = ["Python", "AWS"][: max(1, 3 - self.n)]
+            return (
+                Resume(
+                    name=f"Cand{self.n}",
+                    skills=skills,
+                    total_experience_years=3.0,
+                    education=["B.Tech"],
+                ),
+                usage,
+            )
+        return MatchExplanation(summary="explained", verdict="ok"), usage
 
 
 @pytest.fixture
@@ -86,15 +91,43 @@ def test_json_output_is_valid_and_ranked(workspace, capsys):
     assert payload["job_role"] == "Software Development Engineer"
 
 
-def test_no_rules_flag_disables_blending(workspace, capsys):
+def test_scores_are_deterministic_not_model_supplied(workspace, capsys):
+    """Every reported score comes from the scorer; none from the model."""
+    cli.main(
+        ["--jd", "jd.txt", "--resumes", "resumes", "--json", "--log-level", "ERROR"]
+    )
+    payload = json.loads(capsys.readouterr().out)
+    for row in payload["results"]:
+        assert row["score"] == row["rule_score"]
+        assert row["llm_score"] is None
+
+
+def test_no_explain_skips_the_llm_without_changing_scores(workspace, capsys):
+    cli.main(
+        ["--jd", "jd.txt", "--resumes", "resumes", "--json", "--log-level", "ERROR"]
+    )
+    with_explain = [r["score"] for r in json.loads(capsys.readouterr().out)["results"]]
+
     cli.main(
         [
             "--jd", "jd.txt", "--resumes", "resumes",
-            "--json", "--no-rules", "--log-level", "ERROR",
+            "--json", "--no-explain", "--log-level", "ERROR",
         ]
     )
-    payload = json.loads(capsys.readouterr().out)
-    assert all(r["rule_score"] is None for r in payload["results"])
+    without = [r["score"] for r in json.loads(capsys.readouterr().out)["results"]]
+    assert with_explain == without
+
+
+def test_deprecated_no_rules_flag_still_accepted(workspace, capsys):
+    """Removing a flag outright would break existing scripts."""
+    code = cli.main(
+        [
+            "--jd", "jd.txt", "--resumes", "resumes",
+            "--no-rules", "--log-level", "ERROR",
+        ]
+    )
+    assert code == 0
+    assert "no longer does anything" in capsys.readouterr().err
 
 
 def test_missing_jd_file_exits_two(workspace, capsys):

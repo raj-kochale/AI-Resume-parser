@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 __all__ = [
     "Experience",
     "JobDescription",
+    "MatchExplanation",
     "MatchResult",
     "Resume",
     "jobD",
@@ -92,8 +93,29 @@ class MatchResult(BaseModel):
     experience_met: bool | None = None
     verdict: str | None = None
 
-    # Explainability: when the two components are blended, keep both so a
-    # recruiter (or an auditor) can see whether a score came from arithmetic or
-    # from model judgement. Populated by the matcher, never by the model.
+    # Explainability. `rule_score` is now the authoritative number and `score`
+    # equals it - see `services.matcher`. `llm_score` is retained only so that
+    # historical rows stay readable and the eval harness can compare a model's
+    # opinion against the arithmetic; it never contributes to `score`.
     llm_score: float | None = None
     rule_score: float | None = None
+
+    #: Per-component ratios (0-1) behind the score: required_skills,
+    #: preferred_skills, experience, education. This is what makes a score
+    #: defensible to a candidate or a regulator.
+    components: dict[str, float] = {}
+
+
+class MatchExplanation(BaseModel):
+    """What the LLM returns when asked to explain an already-computed score.
+
+    Deliberately has no score field. The model is shown the deterministic score
+    and its components and asked to narrate them; giving it somewhere to put a
+    number invites it to produce one, and a number the arithmetic did not
+    produce has no place in a hiring decision.
+    """
+
+    summary: str
+    strengths: list[str] = []
+    concerns: list[str] = []
+    verdict: str | None = None

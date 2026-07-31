@@ -11,6 +11,7 @@ Everything here is pure: no IO, no network, no clock. Fully unit-testable.
 import re
 import unicodedata
 
+from recruiter.domain.education import match_education
 from recruiter.domain.models import JobDescription, Resume
 
 __all__ = [
@@ -209,6 +210,9 @@ class RuleScore:
         "preferred_matched",
         "experience_met",
         "experience_gap_years",
+        "education_met",
+        "education_detail",
+        "components",
     )
 
     def __init__(
@@ -219,6 +223,9 @@ class RuleScore:
         preferred_matched: list[str],
         experience_met: bool | None,
         experience_gap_years: float | None,
+        education_met: bool | None = None,
+        education_detail: str = "",
+        components: dict[str, float] | None = None,
     ) -> None:
         self.score = score
         self.required_matched = required_matched
@@ -226,6 +233,12 @@ class RuleScore:
         self.preferred_matched = preferred_matched
         self.experience_met = experience_met
         self.experience_gap_years = experience_gap_years
+        self.education_met = education_met
+        self.education_detail = education_detail
+        #: Per-component ratios (0-1) behind `score`. This is what makes a score
+        #: explainable without re-deriving it, and what the LLM is handed to
+        #: narrate rather than recompute.
+        self.components = components or {}
 
     def as_dict(self) -> dict[str, object]:
         return {name: getattr(self, name) for name in self.__slots__}
@@ -235,10 +248,17 @@ class RuleScore:
 
 
 # Weights are explicit and tunable. They are policy, not magic numbers, and in
-# the SaaS build they become a per-org setting.
-WEIGHT_REQUIRED = 0.70
+# the SaaS build they become a per-org setting. They must sum to 1.0 - asserted
+# below, because a silent drift here rescales every score in the system.
+WEIGHT_REQUIRED = 0.50
 WEIGHT_PREFERRED = 0.15
-WEIGHT_EXPERIENCE = 0.15
+WEIGHT_EXPERIENCE = 0.20
+WEIGHT_EDUCATION = 0.15
+
+assert (
+    abs(WEIGHT_REQUIRED + WEIGHT_PREFERRED + WEIGHT_EXPERIENCE + WEIGHT_EDUCATION - 1.0)
+    < 1e-9
+), "scoring weights must sum to 1.0"
 
 
 def rule_score(
@@ -290,10 +310,23 @@ def rule_score(
         experience_gap = round(actual - needed, 2)
         experience_ratio = 1.0 if experience_met else max(0.0, actual / needed)
 
+    # Education was extracted from the start and never scored until now.
+    # Level-aware, so a Master's satisfies a Bachelor's requirement - which
+    # plain string matching gets backwards.
+    education = match_education(job.education_requirements, resume.education)
+
+    components = {
+        "required_skills": round(required_ratio, 4),
+        "preferred_skills": round(preferred_ratio, 4),
+        "experience": round(experience_ratio, 4),
+        "education": round(education.ratio, 4),
+    }
+
     score = 100.0 * (
         WEIGHT_REQUIRED * required_ratio
         + WEIGHT_PREFERRED * preferred_ratio
         + WEIGHT_EXPERIENCE * experience_ratio
+        + WEIGHT_EDUCATION * education.ratio
     )
 
     return RuleScore(
@@ -303,4 +336,7 @@ def rule_score(
         preferred_matched=pref_matched,
         experience_met=experience_met,
         experience_gap_years=experience_gap,
+        education_met=education.met,
+        education_detail=education.detail,
+        components=components,
     )

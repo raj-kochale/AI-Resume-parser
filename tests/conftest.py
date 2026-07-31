@@ -81,15 +81,21 @@ def resume() -> Resume:
         email="test@example.com",
         skills=["Python", "Data Structures", "AWS"],
         total_experience_years=3.0,
+        # Education is scored now, so a realistic candidate has to have some.
+        education=["B.Tech in Computer Science"],
     )
 
 
 @pytest.fixture
 def match_payload() -> dict:
+    """A `MatchExplanation` payload - note the absence of any score field.
+
+    The model explains a score it was given; it does not produce one.
+    """
     return {
-        "score": 80.0,
-        "details": "Strong Python background.",
-        "candidate_name": "Test Candidate",
+        "summary": "Strong Python background and meets the experience bar.",
+        "strengths": ["Python", "Data Structures"],
+        "concerns": ["No Kubernetes experience"],
         "verdict": "Interview",
     }
 
