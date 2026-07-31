@@ -1,0 +1,30 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+# Secrets - NEVER commit
+.env
+.env.*
+!.env.example
+
+# Candidate PII - never commit real resumes
+resumes/
+*.pdf
+*.docx
+!tests/fixtures/**
+
+# Local artifacts
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+out/
+*.log
