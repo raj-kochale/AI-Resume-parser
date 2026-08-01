@@ -318,6 +318,114 @@ in Snowflake." Everything else in that case is correct, including reading
 not a code defect - and tightening the prompt to catch one word would be
 over-fitting to one corpus file. Recorded rather than papered over.
 
+## Resume quality scoring (ATS)
+
+A separate, standalone score: how well-built and machine-parseable a resume is,
+independent of any job. `domain.ats` scores eight dimensions and explains every
+point it takes off.
+
+```bash
+uv run python scripts/score_ats.py --resumes resumes
+```
+
+```bash
+uv run python scripts/score_ats.py --json          # machine-readable
+```
+
+| Dimension | Weight | Checks (deterministic) |
+|---|---|---|
+| formatting | 15% | contact info, standard section headings, length, bullets |
+| keywords | 15% | count of hard skills, variety of action verbs |
+| experience | 15% | experience section, datable roles, any numbers |
+| achievements | 15% | quantified impact (%, currency, metrics) |
+| projects | 10% | a projects section, more than one |
+| education | 10% | a recognisable degree (reuses `domain.education`) |
+| grammar | 10% | first-person overuse, ALL-CAPS, repeated words |
+| readability | 10% | average line length, Flesch reading ease |
+
+**No LLM touches the number.** Every dimension is arithmetic over the text, so a
+resume always earns the same score and each deduction names a concrete rule with
+a fix. The "generate improvement suggestions" deliverable falls out of scoring:
+each deduction carries a suggestion, and the report aggregates them
+highest-impact first. It also runs fully offline - text is extracted by the
+local readers, so no API key or quota is involved.
+
+Run across the four sample resumes:
+
+```
+95.8  [A]  Resume for Freshers - Priyanshu Singh.docx
+91.0  [A]  abhay resume new - Abhay Singh.pdf
+69.4  [D]  anshit verma resume word - Anshit Verma.docx
+60.5  [D]  Ashish Raj ... .pdf   !! text extraction looks garbled - needs OCR
+```
+
+### What running real resumes caught
+
+The Ashish Raj PDF extracts as **character-spaced text** ("g i t h u b . c o m") -
+a known pypdf failure mode where ~73% of "words" are single characters. The
+scorer first produced a confident, meaningless 60.5. Rather than let a garbled
+extraction masquerade as a real score, `looks_fragmented()` detects the pattern
+(ratio of single-character tokens) and the report carries a warning pointing at
+the real fix - OCR, which `--ocr` already provides. Detection, not silent
+repair: heuristic de-spacing would risk corrupting good resumes.
+
+## Semantic candidate search
+
+The inverse of matching: a recruiter types free text and the candidate pool
+comes back ranked.
+
+```bash
+uv run python scripts/eval_search.py            # accuracy + benchmark
+uv run python scripts/eval_search.py --verbose  # show each query's ranking
+```
+
+Ranking is hybrid, for the reason that recurs throughout this codebase -
+embeddings answer "is this the same kind of thing", not "is this >= 5":
+
+- **Semantic part** - the query and each candidate profile are embedded
+  (query/document asymmetric, as in `--semantic`), ranked by cosine.
+- **Numeric part** - `parse_query` pulls a years-of-experience clause out of the
+  query deterministically ("Cloud engineer with 5 years" -> `("Cloud engineer",
+  5.0)`), and it becomes a multiplier: a candidate below the bar is down-ranked,
+  not dropped, so a promising near-miss stays visible.
+
+The candidate document is built from capability only - roles, skills, years,
+education - never name or contact details, so search ranks on merit, not
+identity.
+
+### Accuracy
+
+Measured over a labelled corpus of 12 candidates and 7 recruiter queries
+(`recruiter.evals.search_cases`):
+
+```
+queries 7   MRR 1.000   hit@1 100%   P@3 0.62   R@3 1.00
+```
+
+Every query puts a relevant candidate first (MRR 1.0, hit@1 100%) and every
+relevant candidate appears in the top 3 (recall@3 1.0). P@3 of 0.62 is a floor
+artefact, not a miss: several queries have only one truly-relevant candidate, so
+precision@3 caps at 0.33 for them. The eval gates on MRR and exits non-zero
+below 0.75.
+
+### Performance & optimisation
+
+Three retrieval optimisations, all benchmarked:
+
+- **Batched embedding** - the whole pool is embedded in one call at index build,
+  not one call per candidate.
+- **Normalise once** - vectors are unit-normalised at build, so each query score
+  is a dot product with no per-query norm recomputation.
+- **Vectorised ranking** - with numpy the whole pool scores as one matrix-vector
+  product. Measured on ~1000 candidates: **numpy 3.6 ms vs pure-Python 43 ms,
+  ~12x**. The pure-Python path is kept as a fallback and a parity test asserts
+  the two produce identical scores.
+
+Query latency end to end is ~0.6 s, dominated by the query-embedding API round
+trip; the ranking itself is single-digit milliseconds. The `CandidateSearchIndex`
+surface (`build` / `search`) is deliberately small so the in-memory store can be
+swapped for pgvector or Qdrant later without touching callers.
+
 ## Known limits
 
 - Semantic matching depends on a +1.78 z-margin. It reliably catches phrasing
@@ -328,6 +436,9 @@ over-fitting to one corpus file. Recorded rather than papered over.
   phrase tokenisation) and will miss synonyms outside the alias table.
 - OCR text is noisier than a native text layer; treat scanned resumes as
   lower-confidence. OCR is capped at 10 pages per file.
+- Semantic search runs in-memory and re-embeds the query per call; at large
+  candidate volumes it wants a persistent vector store (pgvector/Qdrant) behind
+  the existing `CandidateSearchIndex` surface.
 - Screening is serial. Throughput is bounded by `RECRUITER_LLM_RPS`.
 - No persistence - results live for the duration of the run.
 
